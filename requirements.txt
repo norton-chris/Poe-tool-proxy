@@ -1,0 +1,12 @@
+# requirements.txt
+fastapi
+fastapi-poe
+uvicorn
+tiktoken==0.6.0
+pyyaml
+
+# Testing libraries
+pytest
+pytest-asyncio
+pytest-mock
+httpx

@@ -1,0 +1,73 @@
+defaults:
+  text_max_tokens: 200000
+
+models:
+  text:
+    # Models with native tool calling support
+    - poe_name: Claude-3.5-Sonnet
+      tool_calling_support: true
+      context_limit: 20000
+    - poe_name: Claude-Haiku-4.5
+      tool_calling_support: true
+    - poe_name: Claude-Sonnet-4.5
+      tool_calling_support: true
+      context_limit: 20000
+    - poe_name: Gemini-2.5-Flash
+      tool_calling_support: true
+    - poe_name: Gemini-2.5-Pro
+      tool_calling_support: true
+
+    # Models requiring tool calling translation
+    - poe_name: Minimax
+      tool_calling_support: false
+    - poe_name: minimax-m2.1
+      tool_calling_support: false
+    - poe_name: GPT-4.1
+      tool_calling_support: false
+      context_limit: 20000
+    - poe_name: GPT-5-Chat
+      tool_calling_support: false
+    - poe_name: GPT-4.1-mini
+      tool_calling_support: false
+    - poe_name: o4-mini
+      tool_calling_support: false
+    - poe_name: o3-mini-high
+      tool_calling_support: false
+    - poe_name: DeepSeek-R1
+      tool_calling_support: false
+    - poe_name: deepseek-v3
+      tool_calling_support: false
+    - poe_name: Mistral-Small-3.1
+      tool_calling_support: false
+    - poe_name: Mistral-Large-2
+      tool_calling_support: false
+    - poe_name: Perplexity-Sonar
+      tool_calling_support: false
+    - poe_name: GLM-4.6
+      tool_calling_support: false
+    - poe_name: Kimi-K2-Instruct
+      tool_calling_support: false
+    - poe_name: GPT-OSS-120B-T
+      tool_calling_support: false
+    - poe_name: Qwen3-Coder
+      tool_calling_support: false
+
+  image:
+    - poe_name: Imagen-4-Ultra
+      tool_calling_support: false
+    - poe_name: nano-banana
+      tool_calling_support: false
+    - poe_name: qwen-edit
+      tool_calling_support: false
+
+  video:
+    - poe_name: Wan-2.2
+      tool_calling_support: false
+    - poe_name: Wan-2.5
+      tool_calling_support: false
+    - poe_name: veo-v3.1-fast
+      tool_calling_support: false
+
+  audio:
+    - poe_name: ElevenLabs-v3
+      tool_calling_support: false

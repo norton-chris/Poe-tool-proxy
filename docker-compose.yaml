@@ -1,0 +1,20 @@
+services:
+  tool-poe-proxy:
+    build: .
+    container_name: tool-poe-proxy
+    environment:
+      - MODELS_FILE=/app/models.yaml
+    env_file:
+      - ./.env
+    ports:
+      - "0.0.0.0:9877:8080"
+    restart: unless-stopped
+
+  tool-poe-tests:
+    build: .
+    container_name: tool-poe-test-runner
+    env_file:
+      - ./.env
+    volumes:
+      - ./:/app
+    command: ["pytest", "-v", "tests/"]
