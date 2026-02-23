@@ -30,7 +30,7 @@ from tool_handler import (
 )
 
 # Logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
@@ -177,11 +177,27 @@ def sanitize_messages(messages):
 
         content = msg.get("content", "")
 
+        # Build base message
+        sanitized = {"role": role}
+
         # KEEP content lists (including images)
         if isinstance(content, list):
-            cleaned.append({"role": role, "content": content})
+            sanitized["content"] = content
         else:
-            cleaned.append({"role": role, "content": str(content)})
+            sanitized["content"] = str(content) if content is not None else ""
+
+        # Preserve tool_calls for assistant messages
+        if role == "assistant" and "tool_calls" in msg:
+            sanitized["tool_calls"] = msg["tool_calls"]
+
+        # Preserve tool message metadata
+        if role == "tool":
+            if "tool_call_id" in msg:
+                sanitized["tool_call_id"] = msg["tool_call_id"]
+            if "name" in msg:
+                sanitized["name"] = msg["name"]
+
+        cleaned.append(sanitized)
 
     if not cleaned:
         cleaned = [{"role": "user", "content": ""}]
@@ -366,6 +382,25 @@ async def stream_with_tool_translation(
         if evt["type"] == "done":
             # Parse complete response for tool calls
             full_content = "".join(content_parts)
+
+            # Handle empty responses
+            if not full_content or not full_content.strip():
+                logger.warning("Received empty response from model")
+                # Return empty assistant message
+                yield format_sse_chunk(
+                    data_dict={"role": "assistant", "content": ""},
+                    request_id=request_id,
+                    model_name=model_id
+                )
+                yield format_sse_chunk(
+                    data_dict={},
+                    request_id=request_id,
+                    model_name=model_id,
+                    finish_reason="stop"
+                )
+                yield "data: [DONE]\n\n"
+                return
+
             tool_calls, remaining_text = parse_response_for_tool_calls(full_content, tools)
 
             if tool_calls:
@@ -499,8 +534,12 @@ async def chat_completions(request: Request):
         tool_choice = data.get("tool_choice")
         is_stream = bool(data.get("stream", False))
 
+        # Debug: log message roles
+        logger.debug(f"Received {len(messages)} messages with roles: {[m.get('role') for m in messages]}")
+
         # Sanitize messages
         sanitized_messages = sanitize_messages(messages)
+        logger.debug(f"After sanitization: {len(sanitized_messages)} messages with roles: {[m.get('role') for m in sanitized_messages]}")
 
         # Determine if we need to translate tool calls
         needs_translation = should_translate_tools(model_cfg, bool(tools))
@@ -538,10 +577,33 @@ async def chat_completions(request: Request):
                 # Non-streaming with translation
                 response = await call_poe_api(payload, stream=False)
 
+                # Validate response structure
+                if not response or not response.get("choices"):
+                    logger.error("Malformed response from Poe API: missing choices")
+                    raise HTTPException(
+                        status_code=502,
+                        detail={
+                            "error": {
+                                "code": 502,
+                                "type": "upstream_error",
+                                "message": "Malformed response from upstream API",
+                                "metadata": {}
+                            }
+                        }
+                    )
+
                 # Parse response for tool calls
                 content = ""
-                if response.get("choices") and response["choices"][0].get("message"):
+                if response["choices"][0].get("message"):
                     content = response["choices"][0]["message"].get("content", "")
+
+                # Handle empty responses
+                if not content or not content.strip():
+                    logger.warning("Received empty response from model in non-streaming mode")
+                    # Return as-is, but ensure content is empty string not None
+                    if "message" in response["choices"][0]:
+                        response["choices"][0]["message"]["content"] = ""
+                    return response
 
                 tool_calls, remaining_text = parse_response_for_tool_calls(content, tools)
 
@@ -558,6 +620,7 @@ async def chat_completions(request: Request):
                         }
                         for call in tool_calls
                     ]
+                    # Set content to None per OpenAI spec (remaining_text is now always None when tool calls exist)
                     response["choices"][0]["message"]["content"] = remaining_text
                     response["choices"][0]["finish_reason"] = "tool_calls"
 

@@ -75,7 +75,7 @@ def test_parse_response_single_tool_call(sample_tools):
     assert tool_calls[0]["name"] == "get_weather"
     assert tool_calls[0]["arguments"]["location"] == "San Francisco"
     assert tool_calls[0]["arguments"]["unit"] == "celsius"
-    assert "I'll check the weather for you." in remaining_text
+    assert remaining_text is None  # Per OpenAI spec, content is null when tool_calls are present
 
 
 def test_parse_response_multiple_tool_calls(sample_tools):

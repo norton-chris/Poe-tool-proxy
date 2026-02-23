@@ -16,11 +16,11 @@ models:
       tool_calling_support: true
     - poe_name: Gemini-2.5-Pro
       tool_calling_support: true
+    - poe_name: minimax-m2.5
+      tool_calling_support: true
 
     # Models requiring tool calling translation
     - poe_name: Minimax
-      tool_calling_support: false
-    - poe_name: minimax-m2.1
       tool_calling_support: false
     - poe_name: GPT-4.1
       tool_calling_support: false
@@ -43,9 +43,11 @@ models:
       tool_calling_support: false
     - poe_name: Perplexity-Sonar
       tool_calling_support: false
-    - poe_name: GLM-4.6
+    - poe_name: glm-5
       tool_calling_support: false
     - poe_name: Kimi-K2-Instruct
+      tool_calling_support: false
+    - poe_name: kimi-k2.5
       tool_calling_support: false
     - poe_name: GPT-OSS-120B-T
       tool_calling_support: false

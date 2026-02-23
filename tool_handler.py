@@ -143,6 +143,9 @@ def inject_tools_into_messages(
     If there's already a system message, prepend tool instructions to it.
     Otherwise, create a new system message at the beginning.
 
+    For models without native tool support, also converts any assistant messages
+    with tool_calls and tool result messages back to text format.
+
     Args:
         messages: Original message list
         tools: Tool definitions
@@ -155,9 +158,66 @@ def inject_tools_into_messages(
         return messages
 
     tool_instruction = create_tool_calling_system_message(tools, tool_choice)
-    modified_messages = list(messages)  # Create a copy
+    modified_messages = []
 
-    # Check if first message is a system message
+    # First pass: convert tool calls and results back to text for non-supporting models
+    for i, msg in enumerate(messages):
+        role = msg.get("role", "")
+
+        # Convert assistant messages with tool_calls to JSON format
+        if role == "assistant" and "tool_calls" in msg:
+            logger.debug(f"Converting assistant message with {len(msg['tool_calls'])} tool_calls to text format")
+            tool_calls = msg["tool_calls"]
+            # Convert tool_calls to the JSON array format
+            tool_calls_array = []
+            for tc in tool_calls:
+                # Handle both OpenAI format and our internal format
+                if "function" in tc:
+                    # OpenAI format: {"id": "...", "type": "function", "function": {"name": "...", "arguments": "{...}"}}
+                    func = tc["function"]
+                    try:
+                        arguments = json.loads(func["arguments"]) if isinstance(func["arguments"], str) else func["arguments"]
+                    except:
+                        arguments = {}
+                    tool_calls_array.append({
+                        "id": tc["id"],
+                        "name": func["name"],
+                        "arguments": arguments
+                    })
+                else:
+                    # Our internal format: {"id": "...", "name": "...", "arguments": {...}}
+                    tool_calls_array.append(tc)
+
+            # Convert to JSON text (trying both formats - XML wrapper and plain JSON)
+            tool_call_json = json.dumps({"tool_calls": tool_calls_array}, ensure_ascii=False, indent=2)
+
+            # Combine existing content (if any) with tool calls
+            existing_content = msg.get("content", "")
+            if existing_content:
+                combined_content = f"{existing_content}\n\n{tool_call_json}"
+            else:
+                combined_content = tool_call_json
+
+            modified_messages.append({
+                "role": "assistant",
+                "content": combined_content
+            })
+
+        # Convert tool result messages to user messages
+        elif role == "tool":
+            tool_name = msg.get("name", "unknown_tool")
+            tool_result = msg.get("content", "")
+            logger.debug(f"Converting tool result message (tool={tool_name}) to user message")
+            modified_messages.append({
+                "role": "user",
+                "content": f"[Tool {tool_name} returned: {tool_result}]"
+            })
+
+        else:
+            # Keep other messages as-is
+            modified_messages.append(msg)
+
+    # Second pass: inject tool instructions into system message
     if modified_messages and modified_messages[0].get("role") == "system":
         # Prepend tool instructions to existing system message
         existing_content = modified_messages[0].get("content", "")
@@ -196,6 +256,10 @@ def parse_response_for_tool_calls(
     if not content:
         return None, content
 
+    # Debug logging
+    logger.debug(f"Parsing response content (first 200 chars): {content[:200]}")
+    logger.debug(f"Looking for tool_calls pattern in content of length {len(content)}")
+
     # Build set of valid tool names
     valid_tool_names = set()
     for tool in tools:
@@ -204,14 +268,102 @@ def parse_response_for_tool_calls(
             if func.get("name"):
                 valid_tool_names.add(func["name"])
 
+    # Try to extract tool calls from XML format first: <tool_calls>[...]</tool_calls>
+    xml_match = re.search(r'<tool_calls>\s*(\[.*?\])\s*</tool_calls>', content, re.DOTALL)
+    if xml_match:
+        logger.debug("Found XML-wrapped tool_calls")
+        try:
+            tool_calls_data = json.loads(xml_match.group(1))
+            if isinstance(tool_calls_data, list) and tool_calls_data:
+                # Validate tool calls
+                validated_calls = []
+                for call in tool_calls_data:
+                    if not isinstance(call, dict):
+                        continue
+
+                    name = call.get("name")
+                    if not name or name not in valid_tool_names:
+                        logger.warning(f"Invalid tool name in XML response: {name}")
+                        continue
+
+                    # Ensure we have an id
+                    call_id = call.get("id")
+                    if not call_id:
+                        call_id = f"call_{uuid4().hex[:8]}"
+
+                    # Ensure arguments is a dict
+                    arguments = call.get("arguments", {})
+                    if not isinstance(arguments, dict):
+                        try:
+                            arguments = json.loads(arguments) if isinstance(arguments, str) else {}
+                        except:
+                            arguments = {}
+
+                    validated_calls.append({
+                        "id": call_id,
+                        "name": name,
+                        "arguments": arguments
+                    })
+
+                if validated_calls:
+                    # When tool calls are detected, strip ALL text per OpenAI spec
+                    # (content should be null when finish_reason is "tool_calls")
+                    logger.debug(f"Successfully parsed {len(validated_calls)} tool call(s) from XML")
+                    logger.debug("Stripping all text content per OpenAI spec (content=null for tool_calls)")
+                    return validated_calls, None
+        except json.JSONDecodeError as e:
+            logger.debug(f"Failed to parse XML tool_calls array: {e}")
+
     # Try to find JSON objects in the response
-    # Look for {"tool_calls": [...]} pattern
-    tool_call_pattern = r'\{[\s\n]*"tool_calls"[\s\n]*:[\s\n]*\[.*?\][\s\n]*\}'
+    # Look for {"tool_calls": [...]} pattern using regex for flexible whitespace
+    # This handles any amount of whitespace/newlines between { and "tool_calls"
 
-    matches = list(re.finditer(tool_call_pattern, content, re.DOTALL))
+    import re as regex_module
 
-    for match in matches:
-        json_str = match.group(0)
+    # Use regex to find {"tool_calls" with flexible whitespace
+    # Pattern: { followed by optional whitespace, then "tool_calls"
+    pattern = r'\{\s*"tool_calls"'
+
+    search_start = 0
+    for match in regex_module.finditer(pattern, content):
+        start_idx = match.start()
+        logger.debug(f"Found potential tool_calls JSON at index {start_idx}")
+
+        # Use brace matching to find the end of the JSON object
+        brace_count = 0
+        end_idx = start_idx
+        in_string = False
+        escape_next = False
+
+        for i, char in enumerate(content[start_idx:]):
+            if escape_next:
+                escape_next = False
+                continue
+
+            if char == '\\':
+                escape_next = True
+                continue
+
+            if char == '"' and not escape_next:
+                in_string = not in_string
+                continue
+
+            if not in_string:
+                if char == '{':
+                    brace_count += 1
+                elif char == '}':
+                    brace_count -= 1
+                    if brace_count == 0:
+                        end_idx = start_idx + i + 1
+                        break
+
+        if end_idx > start_idx:
+            json_str = content[start_idx:end_idx]
+        else:
+            # Couldn't find matching brace, skip
+            search_start = start_idx + 1
+            continue
+
         try:
             data = json.loads(json_str)
             tool_calls_data = data.get("tool_calls", [])
@@ -251,17 +403,20 @@ def parse_response_for_tool_calls(
                 })
 
             if validated_calls:
-                # Extract text before/after the tool call JSON
-                text_before = content[:match.start()].strip()
-                text_after = content[match.end():].strip()
-                remaining_text = f"{text_before} {text_after}".strip() or None
+                # When tool calls are detected, strip ALL text per OpenAI spec
+                # (content should be null when finish_reason is "tool_calls")
+                logger.debug(f"Successfully parsed {len(validated_calls)} tool call(s) from JSON")
+                logger.debug("Stripping all text content per OpenAI spec (content=null for tool_calls)")
+                return validated_calls, None
 
-                return validated_calls, remaining_text
+        except json.JSONDecodeError as e:
+            logger.debug(f"JSON decode error at position {start_idx}: {e}")
 
-        except json.JSONDecodeError:
-            continue
+        # Move to next potential match
+        search_start = start_idx + 1
 
     # No valid tool calls found
+    logger.debug("No valid tool calls found in response")
     return None, content
 
 
